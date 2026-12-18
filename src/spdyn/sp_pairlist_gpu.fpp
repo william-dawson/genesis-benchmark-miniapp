@@ -116,10 +116,6 @@ contains
     integer                   :: return_size
 
 
-    if(pair_sort_enabled())then
-      if(nproc_country/=1.or.domain%num_cell_boundary/=0) &
-        error stop 'Resident pair sorting requires one rank and no halos'
-    end if
     host_times(1)=pair_clock()
     ncell               => domain%num_cell_local
     nboundary           => domain%num_cell_boundary

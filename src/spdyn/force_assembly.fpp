@@ -121,9 +121,6 @@ contains
 
   logical function force_assembly_enabled()
     force_assembly_enabled=assembly_mode()/=0
-    if(force_assembly_enabled) then
-      if(nproc_country/=1) error stop 'GPU force assembly requires one MPI rank'
-    end if
   end function
 
   subroutine force_assembly_run(domain,slabs,pbc,fl,merge,output)
@@ -145,7 +142,6 @@ contains
 #endif
     character(16)::value
     logical::verify
-    if(domain%num_cell_boundary/=0) error stop 'GPU force assembly halo unsupported'
     if(size(slabs,2)/=size(output,2)) error stop 'GPU force assembly pitch mismatch'
     use_long=0
     if(merge) use_long=1
@@ -155,7 +151,7 @@ contains
     if(verify) then
       if(.not.allocated(reference)) allocate(reference(size(output,1),size(output,2),size(output,3)))
       !$omp parallel do private(atom,worker,start,x,y,z) schedule(static)
-      do cell=1,domain%num_cell_local
+      do cell=1,domain%num_cell_local+domain%num_cell_boundary
         start=domain%start_atom(cell)
         do atom=1,domain%num_atom(cell)
           x=slabs(1,atom,cell,1);y=slabs(2,atom,cell,1);z=slabs(3,atom,cell,1)
@@ -176,7 +172,7 @@ contains
     if(verify) then
       if(.not.allocated(observed)) allocate(observed,mold=output)
     call assemble_c(slabs,fl,observed,domain%num_atom,domain%start_atom,size(output,2), &
-        domain%num_cell_local,size(slabs,3),size(output,3),size(slabs,4),domain%num_atom_domain,use_long,assembly_mode(),1)
+        domain%num_cell_local+domain%num_cell_boundary,size(slabs,3),size(output,3),size(slabs,4),domain%num_atom_domain,use_long,assembly_mode(),1)
       if(resident_step) then
         output=ieee_value(0.0_wip,ieee_quiet_nan)
       else
@@ -184,7 +180,7 @@ contains
       end if
     else
     call assemble_c(slabs,fl,output,domain%num_atom,domain%start_atom,size(output,2), &
-        domain%num_cell_local,size(slabs,3),size(output,3),size(slabs,4),domain%num_atom_domain,use_long,assembly_mode(),download)
+        domain%num_cell_local+domain%num_cell_boundary,size(slabs,3),size(output,3),size(slabs,4),domain%num_atom_domain,use_long,assembly_mode(),download)
     end if
     if(verify) then
       maxratio=0
@@ -194,7 +190,7 @@ contains
       unit_roundoff=0.5d0*real(epsilon(1.0_wp),8)
       sum_error=0;sum_reference=0
 #endif
-      do cell=1,domain%num_cell_local
+      do cell=1,domain%num_cell_local+domain%num_cell_boundary
         do atom=1,domain%num_atom(cell)
           if(.not.all(ieee_is_finite(observed(:,atom,cell)))) error stop 'GPU assembly nonfinite force'
 #if defined(_SINGLE) || defined(_MIXED)

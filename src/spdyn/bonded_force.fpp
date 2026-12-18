@@ -18,7 +18,7 @@ module bonded_force_mod
   implicit none
   private
   public :: bonded_enabled,bonded_cpu_reference,bonded_prepare,bonded_finish
-  integer::cells=0,width=0,atoms=0
+  integer::cells=0,cells_all=0,width=0,atoms=0
   integer,device::g_atoms,g_notation
   real(wp),device,allocatable::g_box(:)
   real(wip),device,allocatable::g_coord(:,:,:)
@@ -209,19 +209,18 @@ contains
     logical::copied
     if(.not.real_calc.or.enefunc%vdw==VDWPME.or.enefunc%nonb_limiter.or.enefunc%local_restraint.or.enefunc%restraint.or.enefunc%use_efield) &
       error stop 'GPU bonded path requires CHARMM without LJ-PME, limiters, restraints or fields'
-    if(domain%num_cell_boundary/=0) error stop 'GPU bonded halo unsupported'
     if(first) then
       call checked(cudaStreamCreateWithFlags(producer_stream,cudaStreamNonBlocking))
       allocate(g_box(3))
-      cells=domain%num_cell_local;width=size(coord,2);atoms=domain%num_atom_domain
-      capacity_bond=max(1,sum(enefunc%num_bond(1:cells)))
+      cells=domain%num_cell_local;cells_all=cells+domain%num_cell_boundary;width=size(coord,2);atoms=domain%num_atom_domain
+      capacity_bond=max(1,2*sum(enefunc%num_bond(1:cells))+64)
       allocate(offset_bond(cells),owner_bond(capacity_bond),local_bond(capacity_bond))
       allocate(h_offset_bond(cells),h_owner_bond(capacity_bond),h_local_bond(capacity_bond))
       allocate(h_bond_bondlist(size(enefunc%bond_list,1),capacity_bond))
       allocate(h_bond_fc(capacity_bond))
       allocate(h_bond_r0(capacity_bond))
       allocate(h_bond_bond_pbc(capacity_bond))
-      capacity_angle=max(1,sum(enefunc%num_angle(1:cells)))
+      capacity_angle=max(1,2*sum(enefunc%num_angle(1:cells))+64)
       allocate(offset_angle(cells),owner_angle(capacity_angle),local_angle(capacity_angle))
       allocate(h_offset_angle(cells),h_owner_angle(capacity_angle),h_local_angle(capacity_angle))
       allocate(h_angle_anglelist(size(enefunc%angle_list,1),capacity_angle))
@@ -230,7 +229,7 @@ contains
       allocate(h_angle_fc_ub(capacity_angle))
       allocate(h_angle_r0_ub(capacity_angle))
       allocate(h_angle_angl_pbc(size(enefunc%angle_pbc,1),capacity_angle))
-      capacity_dihed=max(1,sum(enefunc%num_dihedral(1:cells)))
+      capacity_dihed=max(1,2*sum(enefunc%num_dihedral(1:cells))+64)
       allocate(offset_dihed(cells),owner_dihed(capacity_dihed),local_dihed(capacity_dihed))
       allocate(h_offset_dihed(cells),h_owner_dihed(capacity_dihed),h_local_dihed(capacity_dihed))
       allocate(h_dihed_dihelist(size(enefunc%dihe_list,1),capacity_dihed))
@@ -238,26 +237,26 @@ contains
       allocate(h_dihed_nperiod(capacity_dihed))
       allocate(h_dihed_phase(capacity_dihed))
       allocate(h_dihed_dihe_pbc(size(enefunc%dihe_pbc,1),capacity_dihed))
-      capacity_improper=max(1,sum(enefunc%num_improper(1:cells)))
+      capacity_improper=max(1,2*sum(enefunc%num_improper(1:cells))+64)
       allocate(offset_improper(cells),owner_improper(capacity_improper),local_improper(capacity_improper))
       allocate(h_offset_improper(cells),h_owner_improper(capacity_improper),h_local_improper(capacity_improper))
       allocate(h_improper_imprlist(size(enefunc%impr_list,1),capacity_improper))
       allocate(h_improper_fc(capacity_improper))
       allocate(h_improper_phase(capacity_improper))
       allocate(h_improper_impr_pbc(size(enefunc%impr_pbc,1),capacity_improper))
-      capacity_nb14=max(1,sum(enefunc%num_nb14_calc(1:cells)))
+      capacity_nb14=max(1,2*sum(enefunc%num_nb14_calc(1:cells))+64)
       allocate(offset_nb14(cells),owner_nb14(capacity_nb14),local_nb14(capacity_nb14))
       allocate(h_offset_nb14(cells),h_owner_nb14(capacity_nb14),h_local_nb14(capacity_nb14))
       allocate(h_nb14_cell_move(size(domain%cell_move,1),capacity_nb14))
       allocate(h_nb14_nb14_calc_list(size(enefunc%nb14_calc_list,1),capacity_nb14))
-      capacity_corr=max(1,sum(enefunc%num_nonb_excl(1:cells)))
+      capacity_corr=max(1,2*sum(enefunc%num_nonb_excl(1:cells))+64)
       allocate(offset_corr(cells),owner_corr(capacity_corr),local_corr(capacity_corr))
       allocate(h_offset_corr(cells),h_owner_corr(capacity_corr),h_local_corr(capacity_corr))
       allocate(h_corr_cell_move(size(domain%cell_move,1),capacity_corr))
       allocate(h_corr_nonb_excl_list(size(enefunc%nonb_excl_list,1),capacity_corr))
-      allocate(snapshot_coord(3,width,cells),snapshot_pbc(4*atoms,1,1),snapshot_box(3))
-      allocate(g_coord(3,width,cells),g_force(3,width,cells),g_pbc(4*atoms,1,1))
-      allocate(g_id(size(domain%id_g2l,1),size(domain%id_g2l,2)),g_class(atoms))
+      allocate(snapshot_coord(3,width,cells_all),snapshot_pbc(size(pbc,1),1,1),snapshot_box(3))
+      allocate(g_coord(3,width,cells_all),g_force(3,width,cells_all),g_pbc(size(pbc,1),1,1))
+      allocate(g_id(size(domain%id_g2l,1),size(domain%id_g2l,2)),g_class(size(classes,1)))
       allocate(host_parts(10,cells,6),before_values(10,nthread))
       allocate(d_bond_bond_pbc(capacity_bond))
       allocate(d_bond_bondlist(size(enefunc%bond_list,1),capacity_bond))
@@ -379,8 +378,9 @@ contains
       call checked(cudaforSetDefaultStream(owner_corr,producer_stream))
       call checked(cudaforSetDefaultStream(local_corr,producer_stream))
     end if
-    if(cells/=domain%num_cell_local.or.width/=size(coord,2).or.atoms/=domain%num_atom_domain) &
+    if(cells/=domain%num_cell_local.or.cells_all/=cells+domain%num_cell_boundary.or.width/=size(coord,2)) &
       error stop 'GPU bonded shape changed'
+    atoms=domain%num_atom_domain
     previous_stream=cudaforGetDefaultStream()
     call checked(cudaforSetDefaultStream(stream=producer_stream))
     if(first.or.pairlist%univ_update/=0)then
@@ -404,7 +404,7 @@ contains
     end if
     if(first.or.pairlist%univ_update/=0) then
       g_id=domain%id_g2l
-      if(pair_class_copy(g_class,atoms,producer_stream)==0)g_class=classes(1:atoms)
+      if(pair_class_copy(g_class,atoms,producer_stream)==0)g_class(1:atoms)=classes(1:atoms)
       g_atoms=atoms;g_notation=enefunc%notation_14types
       if(topology_bypass()==0)d_bond_nbond=enefunc%num_bond
       if(topology_bypass()==0)d_angle_nangle=enefunc%num_angle
@@ -577,12 +577,12 @@ contains
     call checked(cudaMemcpyAsync(g_box,snapshot_box,3,cudaMemcpyHostToDevice,producer_stream))
     copied=step_export_force_coord(g_coord,producer_stream)
     if(.not.copied) then
-      snapshot_coord=coord(:,1:width,1:cells)
+      snapshot_coord=coord(:,1:width,1:cells_all)
       call checked(cudaMemcpyAsync(g_coord,snapshot_coord,size(g_coord),cudaMemcpyHostToDevice,producer_stream))
     end if
     if(coordinate_copy_c(g_pbc,atoms,4,producer_stream,1)==0) then
-    snapshot_pbc=pbc(1:4*atoms,1:1,1:1)
-    call checked(cudaMemcpyAsync(g_pbc,snapshot_pbc,size(g_pbc),cudaMemcpyHostToDevice,producer_stream))
+    snapshot_pbc(1:4*atoms,1:1,1:1)=pbc(1:4*atoms,1:1,1:1)
+    call checked(cudaMemcpyAsync(g_pbc,snapshot_pbc,4*atoms,cudaMemcpyHostToDevice,producer_stream))
     end if
     call checked(cudaMemsetAsync(g_force,0.0_dp,size(g_force),producer_stream))
     call values_pack(before_values,vir,b,a,u,d,i,e,v)
